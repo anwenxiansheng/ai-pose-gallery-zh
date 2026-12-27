@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
-import { extname, join, resolve } from 'node:path'
+import { extname, join, resolve, sep } from 'node:path'
 import { test } from 'node:test'
 import worker, { type Env } from '../worker'
 
@@ -21,7 +21,7 @@ function createDiskEnv(): Env {
       async fetch(request: Request): Promise<Response> {
         const pathname = decodeURIComponent(new URL(request.url).pathname).replace(/^\/+/, '')
         const full = resolve(ROOT, pathname)
-        if (!full.startsWith(ROOT + '/') || !existsSync(full)) {
+        if (!full.startsWith(ROOT + sep) || !existsSync(full)) {
           return new Response('Not Found', { status: 404 })
         }
         const bytes = readFileSync(full)
@@ -481,4 +481,152 @@ test('Worker serves SPA routes via / (without 307 redirect) and returns 404 for 
 
 test('local data path safety check exists on disk', () => {
   assert.equal(existsSync(join(ROOT, 'data/character-zh.json')), true)
+})
+
+function toolJson(result: Awaited<ReturnType<typeof callTool>>): any {
+  const block = result.content.find((b) => b.type === 'text') as { type: 'text'; text: string } | undefined
+  return JSON.parse(block?.text || '{}')
+}
+
+function assertLocalFilesExist(item: any) {
+  const lp = item.local_paths
+  assert.ok(lp, `${item.id} should expose local_paths`)
+  const paths: string[] = []
+  for (const key of ['image', 'thumbnail', 'preview', 'depth_image', 'depth_thumbnail']) {
+    if (lp[key]) paths.push(lp[key])
+  }
+  for (const v of lp.views || []) {
+    if (v.image) paths.push(v.image)
+    if (v.thumbnail) paths.push(v.thumbnail)
+  }
+  assert.ok(paths.length > 0)
+  for (const p of paths) {
+    assert.doesNotMatch(p, /^(https?:|data:)/i)
+    assert.equal(existsSync(join(ROOT, p)), true, `missing local asset ${p}`)
+  }
+}
+
+test('MCP search parameters really filter: query, limit, offset, category, style, gender, angle, use_depth, include_nsfw, source, tier', async () => {
+  const c1 = toolJson(await callTool('search_characters', { query: '旗袍', limit: 3 }))
+  assert.equal(c1.total_matched, 49)
+  assert.equal(c1.returned, 3)
+  assert.deepEqual(c1.items.map((x: any) => x.id), ['char_056', 'char_057', 'char_062'])
+  const c2 = toolJson(await callTool('search_characters', { query: '旗袍', limit: 3, offset: 3 }))
+  assert.equal(c2.total_matched, 49)
+  assert.equal(c2.offset, 3)
+  assert.equal(c2.items.some((x: any) => c1.items.some((y: any) => y.id === x.id)), false)
+  const c3 = toolJson(await callTool('search_characters', { category: '纯欲辣妹', limit: 4 }))
+  assert.equal(c3.total_matched, 110)
+  assert.equal(c3.items.every((x: any) => x.category === '纯欲辣妹'), true)
+  const c4 = toolJson(await callTool('search_characters', { style: '二次元', gender: '女', limit: 5 }))
+  assert.equal(c4.total_matched, 79)
+  assert.equal(c4.items.every((x: any) => x.style === '二次元' && x.gender === '女'), true)
+  assert.equal(toolJson(await callTool('search_characters', { query: 'zzzznotexist', limit: 3 })).total_matched, 0)
+
+  const p1 = toolJson(await callTool('search_poses', { query: 'kneeling', limit: 3 }))
+  assert.equal(p1.total_matched, 75)
+  assert.equal(p1.items.length, 3)
+  const p2 = toolJson(await callTool('search_poses', { query: 'kneeling', limit: 3, offset: 3 }))
+  assert.equal(p2.total_matched, 75)
+  assert.equal(p2.offset, 3)
+  assert.equal(p2.items.some((x: any) => p1.items.some((y: any) => y.id === x.id)), false)
+  const p3 = toolJson(await callTool('search_poses', { angle: '侧面', limit: 3 }))
+  assert.equal(p3.total_matched, 153)
+  assert.equal(p3.items.every((x: any) => x.angle === '侧面' && x.mode === 'mannequin'), true)
+  const p4 = toolJson(await callTool('search_poses', { angle: 'side', use_depth: true, limit: 3 }))
+  assert.equal(p4.total_matched, 153)
+  assert.deepEqual(p4.items.map((x: any) => x.id), p3.items.map((x: any) => x.id))
+  assert.equal(p4.items.every((x: any) => x.mode === 'depth' && /\/img\/depth\/.*\.webp$/.test(x.image_url) && /\.png$/.test(x.mannequin_url)), true)
+  assert.equal(toolJson(await callTool('search_poses', { system: '全身单人・性感系', include_nsfw: false, limit: 3 })).total_matched, 0)
+  const p5 = toolJson(await callTool('search_poses', { system: '全身单人・性感系', include_nsfw: true, limit: 3 }))
+  assert.equal(p5.total_matched, 399)
+  assert.equal(p5.items.every((x: any) => x.is_nsfw === true), true)
+
+  const o1 = toolJson(await callTool('search_costumes', { query: '连裤袜', limit: 5 }))
+  assert.equal(o1.total_matched, 442)
+  assert.equal(o1.items.every((x: any) => x.name.includes('连裤袜')), true)
+  assert.equal(toolJson(await callTool('search_costumes', { query: 'zzzznotexist', limit: 5 })).total_matched, 0)
+  const o2 = toolJson(await callTool('search_costumes', { source: 'shisei', limit: 3 }))
+  assert.equal(o2.total_matched, 57)
+  assert.equal(o2.items.every((x: any) => x.id.startsWith('shisei-')), true)
+  const o3 = toolJson(await callTool('search_costumes', { tier: '二次元', limit: 3 }))
+  assert.equal(o3.total_matched, 1380)
+  assert.equal(o3.items.every((x: any) => x.tier === '二次元' && x.local_paths === undefined), true)
+
+  const r1 = toolJson(await callTool('search_portraits', { hair_length: '短发', popular_only: true, limit: 3 }))
+  assert.equal(r1.total_matched, 10)
+  assert.equal(r1.items.every((x: any) => x.hair_length === '短发' && x.popular === true), true)
+})
+
+test('MCP returns repository-relative local_paths only for local assets, and recipe/detail carry them too', async () => {
+  const ch = toolJson(await callTool('search_characters', { query: '旗袍', limit: 3 }))
+  for (const item of ch.items) {
+    assert.equal(item.local_paths.image, `img/character/${item.id}.webp`)
+    assert.equal(item.local_paths.thumbnail, `thumbs/character/${item.id}.webp`)
+    assertLocalFilesExist(item)
+  }
+  const po = toolJson(await callTool('search_poses', { angle: 'side', use_depth: true, limit: 3 }))
+  for (const item of po.items) {
+    assertLocalFilesExist(item)
+    assert.match(item.local_paths.depth_image, /^img\/depth\/.*\.webp$/)
+    assert.match(item.local_paths.depth_thumbnail, /^thumbs\/depth\/.*\.webp$/)
+    assert.match(item.local_paths.image, /^img\/.*\.png$/)
+  }
+  const co = toolJson(await callTool('search_costumes', { source: 'shisei', limit: 3 }))
+  for (const item of co.items) {
+    assertLocalFilesExist(item)
+    assert.equal(item.local_paths.views.length, 4)
+  }
+  const re = toolJson(await callTool('search_costumes', { tier: '二次元', limit: 3 }))
+  for (const item of re.items) {
+    assert.equal(item.local_paths, undefined)
+    assert.match(item.image_url, /^https:\/\//)
+  }
+  const pt = toolJson(await callTool('search_portraits', { limit: 3 }))
+  for (const item of pt.items) assertLocalFilesExist(item)
+
+  const detail = toolJson(await callTool('get_item_detail', { type: 'pose', id: 'full_single_P001_side', use_depth: true }))
+  assert.equal(detail.mode, 'depth')
+  assert.match(detail.image_url, /\/img\/depth\/full_single_P001_side\.webp$/)
+  assertLocalFilesExist(detail)
+  const recipe = toolJson(await callTool('compose_character_recipe', { character_id: 'char_001', costume_id: 'SUM-0170', pose_id: 'full_single_P001_front', use_depth: true }))
+  assert.equal(recipe.reference_images.length, 3)
+  for (const ref of recipe.reference_images) {
+    assert.equal(existsSync(join(ROOT, ref.local_image_path)), true, `missing recipe local image ${ref.local_image_path}`)
+    assert.equal(existsSync(join(ROOT, ref.local_thumbnail_path)), true, `missing recipe local thumb ${ref.local_thumbnail_path}`)
+  }
+  assert.match(recipe.reference_images.find((x: any) => x.role === 'pose').local_image_path, /^img\/depth\/full_single_P001_front\.webp$/)
+  const remoteRecipe = toolJson(await callTool('compose_character_recipe', { costume_id: 'gia-anime-SPR-0001' }))
+  assert.equal(remoteRecipe.reference_images.length, 1)
+  assert.equal(remoteRecipe.reference_images[0].local_image_path, undefined)
+  assert.equal(remoteRecipe.reference_images[0].local_thumbnail_path, undefined)
+})
+
+test('MCP stocking_keyword filters by metadata keyword family and rejects unknown values', async () => {
+  const black = toolJson(await callTool('search_characters', { stocking_keyword: '黑丝', limit: 20 }))
+  assert.equal(black.total_matched, 53)
+  assert.equal(black.returned, 20)
+  assert.equal(black.items.some((x: any) => x.id === 'char_038'), false, '黑丝绒 fabric must not count as 黑丝 stockings')
+  const white = toolJson(await callTool('search_characters', { stocking_keyword: '白丝', limit: 5 }))
+  assert.equal(white.total_matched, 31)
+  const anyCh = toolJson(await callTool('search_characters', { stocking_keyword: '丝袜', limit: 7 }))
+  assert.equal(anyCh.total_matched, 138)
+  assert.equal(anyCh.returned, 7)
+  const bad = await callTool('search_characters', { stocking_keyword: '不存在词', limit: 3 })
+  assert.equal(bad.isError, true)
+  assert.match((bad.content[0] as any).text, /Invalid stocking_keyword/)
+
+  const coBlack = toolJson(await callTool('search_costumes', { stocking_keyword: '黑丝', limit: 10 }))
+  assert.equal(coBlack.total_matched, 172)
+  assert.equal(coBlack.returned, 10)
+  assert.equal(coBlack.items.every((x: any) => x.name.includes('黑') || x.name.includes('丝袜')), true)
+  const stockings = toolJson(await callTool('search_costumes', { stocking_keyword: 'stockings', include_nsfw: true, limit: 5 }))
+  assert.equal(stockings.total_matched, 503)
+  assert.equal(stockings.returned, 5)
+  assert.equal(stockings.items.every((x: any) => /丝袜|stockings/.test(`${x.name} ${x.english_keywords}`)), true)
+  const tights = toolJson(await callTool('search_costumes', { stocking_keyword: 'tights', limit: 5 }))
+  // 442 Chinese-labelled tights plus one CharaDB item tagged only with English "pantyhose".
+  assert.equal(tights.total_matched, 443)
+  const badCo = await callTool('search_costumes', { stocking_keyword: '不存在词', limit: 3 })
+  assert.equal(badCo.isError, true)
 })

@@ -86,6 +86,148 @@ export function poseGroupKey(pose: PoseRecord): string {
   return pose.id.replace(/_(front|diag|side|high|low|top|back)$/i, '')
 }
 
+/** Repository-relative POSIX path for a locally hosted asset; undefined for remote/empty paths. */
+export function localAssetPath(rawPath?: string): string | undefined {
+  if (!rawPath) return undefined
+  const cleaned = rawPath.trim().replace(/\\/g, '/').replace(/^\/+/, '')
+  if (!cleaned || /^https?:\/\//i.test(cleaned) || cleaned.startsWith('data:')) return undefined
+  return cleaned
+}
+
+export interface LocalAssetPaths {
+  image?: string
+  thumbnail?: string
+  preview?: string
+  depth_image?: string
+  depth_thumbnail?: string
+  views?: Array<{ id: string; label: string; image?: string; thumbnail?: string }>
+}
+
+function pickLocalPaths(raw: Record<string, string | undefined>): LocalAssetPaths | undefined {
+  const out: Record<string, string> = {}
+  for (const [key, value] of Object.entries(raw)) {
+    const local = localAssetPath(value)
+    if (local) out[key] = local
+  }
+  return Object.keys(out).length ? (out as LocalAssetPaths) : undefined
+}
+
+function localCostumePaths(item: CostumeRecord): LocalAssetPaths | undefined {
+  const base = pickLocalPaths({
+    image: item.原图 || item.预览图,
+    preview: item.预览图 || item.原图,
+    thumbnail: item.缩略图,
+  })
+  const views = (item.views || [])
+    .map((v) => ({ id: v.id, label: v.label, ...pickLocalPaths({ image: v.原图 || v.预览图, thumbnail: v.缩略图 }) }))
+    .filter((v) => v.image || v.thumbnail)
+  if (!base && !views.length) return undefined
+  return { ...base, ...(views.length ? { views } : {}) }
+}
+
+/**
+ * 丝袜关键词筛选（元数据粗筛，非视觉验收）。
+ * 只匹配服装名称/标签/英文关键词里的丝袜类名词及紧邻的颜色修饰，避免把“黑丝绒”“黑丝带”等面料/配饰误算。
+ */
+export const STOCKING_KEYWORD_FAMILIES = [
+  'any',
+  'stockings',
+  'tights',
+  'thighhigh',
+  'black',
+  'white',
+  'gray',
+  'lace',
+  'garter',
+  'fishnet',
+] as const
+export type StockingKeywordFamily = (typeof STOCKING_KEYWORD_FAMILIES)[number]
+
+const STOCKING_ALIASES: Record<string, StockingKeywordFamily> = {
+  any: 'any',
+  all: 'any',
+  '丝袜': 'any',
+  '袜': 'any',
+  hosiery: 'any',
+  legwear: 'any',
+  stockings: 'stockings',
+  stocking: 'stockings',
+  '长筒丝袜': 'stockings',
+  '长筒袜': 'stockings',
+  '长袜': 'stockings',
+  '大腿袜': 'stockings',
+  tights: 'tights',
+  pantyhose: 'tights',
+  '连裤袜': 'tights',
+  '裤袜': 'tights',
+  thighhigh: 'thighhigh',
+  thighhighs: 'thighhigh',
+  'thigh-high': 'thighhigh',
+  'thigh-highs': 'thighhigh',
+  'thigh high': 'thighhigh',
+  '过膝袜': 'thighhigh',
+  black: 'black',
+  '黑丝': 'black',
+  '黑丝袜': 'black',
+  'black stockings': 'black',
+  'black tights': 'black',
+  white: 'white',
+  '白丝': 'white',
+  '白丝袜': 'white',
+  'white stockings': 'white',
+  'white tights': 'white',
+  gray: 'gray',
+  grey: 'gray',
+  '灰丝': 'gray',
+  '灰丝袜': 'gray',
+  'grey stockings': 'gray',
+  'gray stockings': 'gray',
+  'grey tights': 'gray',
+  'gray tights': 'gray',
+  lace: 'lace',
+  '蕾丝袜': 'lace',
+  '蕾丝长筒袜': 'lace',
+  'lace stockings': 'lace',
+  garter: 'garter',
+  '吊带袜': 'garter',
+  'garter stockings': 'garter',
+  fishnet: 'fishnet',
+  fishnets: 'fishnet',
+  '渔网袜': 'fishnet',
+  '网袜': 'fishnet',
+  'fishnet stockings': 'fishnet',
+}
+
+export function normalizeStockingKeyword(raw?: string): StockingKeywordFamily | undefined {
+  const cleaned = raw?.trim().toLowerCase()
+  if (!cleaned) return undefined
+  return STOCKING_ALIASES[cleaned]
+}
+
+const STOCKING_MODIFIERS = '(?:长筒|过膝|大腿|连裤|吊带|渔网|蕾丝|网纱|薄纱|缎面|碎花|叶边|花边|镂空)*'
+const HOSIERY_NOUN = '(?:丝袜|连裤袜|长筒袜|过膝袜|大腿袜|吊带袜|渔网袜|蕾丝袜|裤袜)'
+const colorPrefixed = (colors: string) => new RegExp(`(?:${colors})${STOCKING_MODIFIERS}${HOSIERY_NOUN}`)
+const EN_HOSIERY = '(?:stockings?|tights|pantyhose|thigh[- ]?highs?|hosiery|fishnets?|hold[- ]?ups?)'
+const enColor = (colors: string) => new RegExp(`\\b(?:${colors})\\s+${EN_HOSIERY}\\b`)
+
+const STOCKING_PATTERNS: Record<Exclude<StockingKeywordFamily, 'any'>, RegExp> = {
+  stockings: new RegExp(`(?:丝袜|长筒袜|大腿袜|长袜|蕾丝袜)|\\bstockings?\\b`),
+  tights: /(?:连裤袜|裤袜)|\b(?:tights|pantyhose)\b/,
+  thighhigh: /(?:过膝袜|大腿袜)|\b(?:thigh[- ]?highs?|thighhighs?|over[- ]?knee\s*socks?)\b/,
+  black: new RegExp(`黑丝(?!绒|带|绸|巾|瓜)|${colorPrefixed('黑色|黑').source}|${enColor('black').source}`),
+  white: new RegExp(`白丝(?!绒|带|绸|巾|瓜|高跟)|${colorPrefixed('白色|白').source}|${enColor('white').source}`),
+  gray: new RegExp(`灰丝(?!绒|带|绸|巾|瓜)|${colorPrefixed('灰色|银灰|灰').source}|${enColor('grey|gray').source}`),
+  lace: /蕾丝(?:长筒|连裤|吊带|过膝)?(?:丝袜|袜)|\blace\s+(?:stockings?|tights|pantyhose)\b/,
+  garter: /吊带(?:长筒|过膝)?(?:丝袜|袜)|\bgarter\s+(?:stockings?|tights|belt)\b/,
+  fishnet: /(?:渔网|网纱)?(?:渔网袜|网袜)|\bfishnets?\b/,
+}
+
+export function matchesStockingKeyword(text: string, family: StockingKeywordFamily): boolean {
+  const lower = text.toLowerCase()
+  if (family === 'any') return Object.values(STOCKING_PATTERNS).some((re) => re.test(lower))
+  return STOCKING_PATTERNS[family].test(lower)
+}
+
 function tokenizeQuery(query?: string): string[] {
   if (!query) return []
   return query
@@ -190,6 +332,7 @@ export interface SerializedCharacter {
   thumbnail_url: string
   page_url: string
   license: string
+  local_paths?: LocalAssetPaths
 }
 
 export interface SerializedPose {
@@ -213,6 +356,7 @@ export interface SerializedPose {
   depth_thumbnail_url: string
   page_url: string
   license: string
+  local_paths?: LocalAssetPaths
 }
 
 export interface SerializedCostume {
@@ -240,6 +384,7 @@ export interface SerializedCostume {
   source_url: string
   license: string
   page_url: string
+  local_paths?: LocalAssetPaths
 }
 
 export interface SerializedPortrait {
@@ -257,6 +402,7 @@ export interface SerializedPortrait {
   thumbnail_url: string
   page_url: string
   license: string
+  local_paths?: LocalAssetPaths
 }
 
 /**
@@ -360,6 +506,7 @@ export class GalleryRepository {
     enTerms: Record<string, string>,
   ): SerializedCharacter {
     const en = enChars[item.id]
+    const localPaths = pickLocalPaths({ image: item.原图, thumbnail: item.缩略图 })
     return {
       type: 'character',
       id: item.id,
@@ -384,6 +531,7 @@ export class GalleryRepository {
       thumbnail_url: resolvePublicUrl(origin, item.缩略图),
       page_url: `${origin.replace(/\/+$/, '')}/characters`,
       license: 'Original AI Pose Gallery character sheet (free for AI learning & creative reference)',
+      ...(localPaths ? { local_paths: localPaths } : {}),
     }
   }
 
@@ -399,6 +547,12 @@ export class GalleryRepository {
     const depthUrl = resolvePublicUrl(origin, poseDepthImagePath(item.原图))
     const depthThumb = resolvePublicUrl(origin, poseDepthThumbPath(item.缩略图))
     const nameEn = enPoses[poseGroupKey(item)]
+    const localPaths = pickLocalPaths({
+      image: item.原图,
+      thumbnail: item.缩略图,
+      depth_image: poseDepthImagePath(item.原图),
+      depth_thumbnail: poseDepthThumbPath(item.缩略图),
+    })
     return {
       type: 'pose',
       id: item.id,
@@ -420,6 +574,7 @@ export class GalleryRepository {
       depth_thumbnail_url: depthThumb,
       page_url: `${origin.replace(/\/+$/, '')}/poses`,
       license: 'Original creator ギア (@giaaibusi); free for personal learning & AI reference, no resale/redistribution',
+      ...(localPaths ? { local_paths: localPaths } : {}),
     }
   }
 
@@ -431,6 +586,7 @@ export class GalleryRepository {
   ): SerializedCostume {
     const attr = costumeAttribution(item)
     const tier: '现实' | '二次元' = item.一级分类 === '二次元' ? '二次元' : '现实'
+    const localPaths = localCostumePaths(item)
     return {
       type: 'costume',
       id: item.id,
@@ -460,6 +616,7 @@ export class GalleryRepository {
       source_url: attr.source_url,
       license: attr.license,
       page_url: `${origin.replace(/\/+$/, '')}/costumes`,
+      ...(localPaths ? { local_paths: localPaths } : {}),
     }
   }
 
@@ -468,6 +625,7 @@ export class GalleryRepository {
     origin: string,
     enTerms: Record<string, string>,
   ): SerializedPortrait {
+    const localPaths = pickLocalPaths({ image: item.原图, thumbnail: item.缩略图 })
     return {
       type: 'portrait',
       id: item.id,
@@ -483,6 +641,7 @@ export class GalleryRepository {
       thumbnail_url: resolvePublicUrl(origin, item.缩略图),
       page_url: `${origin.replace(/\/+$/, '')}/portraits`,
       license: 'CC0 1.0 Public Domain (commercial use allowed)',
+      ...(localPaths ? { local_paths: localPaths } : {}),
     }
   }
 
@@ -529,6 +688,7 @@ export class GalleryRepository {
       category?: string
       style?: string
       gender?: string
+      stocking_keyword?: string
       random?: boolean
       limit?: number
       offset?: number
@@ -544,6 +704,10 @@ export class GalleryRepository {
     const catFilter = args.category?.trim().toLowerCase()
     const styleFilter = args.style?.trim().toLowerCase()
     const genderFilter = args.gender?.trim().toLowerCase()
+    const stockingFilter = normalizeStockingKeyword(args.stocking_keyword)
+    if (args.stocking_keyword?.trim() && !stockingFilter) {
+      throw new Error(`Unsupported stocking_keyword: ${args.stocking_keyword}`)
+    }
 
     const matched = characters.filter((item) => {
       if (catFilter) {
@@ -573,6 +737,10 @@ export class GalleryRepository {
         ) {
           return false
         }
+      }
+      if (stockingFilter) {
+        const text = [item.检索, item.标题, item.穿搭摘要, (item.标签 || []).join(' ')].join(' ')
+        if (!matchesStockingKeyword(text, stockingFilter)) return false
       }
       if (tokens.length) {
         const en = enChars[item.id]
@@ -683,6 +851,7 @@ export class GalleryRepository {
       tier?: string
       source?: string
       category?: string
+      stocking_keyword?: string
       include_nsfw?: boolean
       random?: boolean
       limit?: number
@@ -700,6 +869,10 @@ export class GalleryRepository {
     const tierFilter = args.tier?.trim().toLowerCase()
     const sourceFilter = args.source?.trim().toLowerCase()
     const catFilter = args.category?.trim().toLowerCase()
+    const stockingFilter = normalizeStockingKeyword(args.stocking_keyword)
+    if (args.stocking_keyword?.trim() && !stockingFilter) {
+      throw new Error(`Unsupported stocking_keyword: ${args.stocking_keyword}`)
+    }
 
     const matched = costumes.filter((item) => {
       if (!includeNsfw && isNsfwCostume(item)) return false
@@ -722,6 +895,10 @@ export class GalleryRepository {
       if (catFilter) {
         const enCat = (enTerms[item.分类] || '').toLowerCase()
         if (!item.分类.toLowerCase().includes(catFilter) && !enCat.includes(catFilter)) return false
+      }
+      if (stockingFilter) {
+        const text = [item.检索, item.服装名称, item.关键词, (item.标签 || []).join(' ')].join(' ')
+        if (!matchesStockingKeyword(text, stockingFilter)) return false
       }
       if (tokens.length) {
         const haystack = [

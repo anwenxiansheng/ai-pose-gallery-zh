@@ -2,6 +2,8 @@ import {
   GalleryRepository,
   isNsfwCostume,
   isNsfwPose,
+  localAssetPath,
+  normalizeStockingKeyword,
   poseDepthImagePath,
   poseDepthThumbPath,
   poseGroupKey,
@@ -126,6 +128,11 @@ export const MCP_TOOLS: ToolDefinition[] = [
           enum: ['女', '男', 'female', 'male'],
           description: 'Filter by character gender.',
         },
+        stocking_keyword: {
+          type: 'string',
+          description:
+            'Only return items whose metadata mentions a stocking-family keyword (coarse tag filter, not visual verification). Canonical values: any, stockings, tights, thighhigh, black, white, gray, lace, garter, fishnet. Common aliases accepted, e.g. "丝袜", "黑丝", "白丝", "过膝袜", "连裤袜", "stockings", "tights".',
+        },
         random: {
           type: 'boolean',
           description: 'If true, return random matching cards instead of sequential order.',
@@ -238,6 +245,11 @@ export const MCP_TOOLS: ToolDefinition[] = [
         category: {
           type: 'string',
           description: 'Category name (e.g. "春季穿搭", "中国历代", "制服与校园风").',
+        },
+        stocking_keyword: {
+          type: 'string',
+          description:
+            'Only return items whose metadata mentions a stocking-family keyword (coarse tag filter, not visual verification). Canonical values: any, stockings, tights, thighhigh, black, white, gray, lace, garter, fishnet. Common aliases accepted, e.g. "丝袜", "黑丝", "白丝", "过膝袜", "连裤袜", "stockings", "tights". SFW mode still applies unless include_nsfw=true.',
         },
         include_nsfw: {
           type: 'boolean',
@@ -638,12 +650,25 @@ async function executeTool(
   }
 
   if (name === 'search_characters') {
+    const stockingKeyword = asString(args.stocking_keyword)
+    if (stockingKeyword && !normalizeStockingKeyword(stockingKeyword)) {
+      return {
+        isError: true,
+        content: [
+          {
+            type: 'text',
+            text: `Invalid stocking_keyword: "${stockingKeyword}". Use any, stockings, tights, thighhigh, black, white, gray, lace, garter, fishnet, or an alias such as 丝袜/黑丝/白丝/过膝袜/连裤袜.`,
+          },
+        ],
+      }
+    }
     const res = await repo.searchCharacters(
       {
         query: asString(args.query),
         category: asString(args.category),
         style: asString(args.style),
         gender: asString(args.gender),
+        stocking_keyword: stockingKeyword,
         random: asBoolean(args.random),
         limit: asNumber(args.limit),
         offset: asNumber(args.offset),
@@ -718,12 +743,25 @@ async function executeTool(
   }
 
   if (name === 'search_costumes') {
+    const stockingKeyword = asString(args.stocking_keyword)
+    if (stockingKeyword && !normalizeStockingKeyword(stockingKeyword)) {
+      return {
+        isError: true,
+        content: [
+          {
+            type: 'text',
+            text: `Invalid stocking_keyword: "${stockingKeyword}". Use any, stockings, tights, thighhigh, black, white, gray, lace, garter, fishnet, or an alias such as 丝袜/黑丝/白丝/过膝袜/连裤袜.`,
+          },
+        ],
+      }
+    }
     const res = await repo.searchCostumes(
       {
         query: asString(args.query),
         tier: asString(args.tier),
         source: asString(args.source),
         category: asString(args.category),
+        stocking_keyword: stockingKeyword,
         include_nsfw: asBoolean(args.include_nsfw),
         random: asBoolean(args.random),
         limit: asNumber(args.limit),
@@ -920,11 +958,15 @@ async function executeTool(
       label: string
       image_url: string
       thumbnail_url: string
+      local_image_path?: string
+      local_thumbnail_path?: string
     }> = []
     const localThumbs: string[] = []
 
     if (character) {
       const enChar = lang === 'en' ? enChars[character.id] : undefined
+      const localImage = localAssetPath(character.原图)
+      const localThumb = localAssetPath(character.缩略图)
       referenceImages.push({
         index: referenceImages.length + 1,
         role: 'character_sheet',
@@ -935,10 +977,14 @@ async function executeTool(
             : `${character.姓名} · ${character.标题}`,
         image_url: resolvePublicUrl(origin, character.原图),
         thumbnail_url: resolvePublicUrl(origin, character.缩略图),
+        ...(localImage ? { local_image_path: localImage } : {}),
+        ...(localThumb ? { local_thumbnail_path: localThumb } : {}),
       })
       localThumbs.push(character.缩略图)
     }
     if (portrait) {
+      const localImage = localAssetPath(portrait.原图)
+      const localThumb = localAssetPath(portrait.缩略图)
       referenceImages.push({
         index: referenceImages.length + 1,
         role: 'portrait',
@@ -946,10 +992,14 @@ async function executeTool(
         label: lang === 'en' ? enTerms[portrait.标题] || enTerms[portrait.发型名称] || portrait.标题 : portrait.标题,
         image_url: resolvePublicUrl(origin, portrait.原图),
         thumbnail_url: resolvePublicUrl(origin, portrait.缩略图),
+        ...(localImage ? { local_image_path: localImage } : {}),
+        ...(localThumb ? { local_thumbnail_path: localThumb } : {}),
       })
       localThumbs.push(portrait.缩略图)
     }
     if (costume) {
+      const localImage = localAssetPath(costume.预览图 || costume.原图)
+      const localThumb = localAssetPath(costume.缩略图)
       referenceImages.push({
         index: referenceImages.length + 1,
         role: 'costume',
@@ -957,12 +1007,16 @@ async function executeTool(
         label: lang === 'en' ? enCostumes[costume.id] || costume.关键词 || costume.服装名称 : costume.服装名称,
         image_url: resolvePublicUrl(origin, costume.预览图 || costume.原图),
         thumbnail_url: resolvePublicUrl(origin, costume.缩略图),
+        ...(localImage ? { local_image_path: localImage } : {}),
+        ...(localThumb ? { local_thumbnail_path: localThumb } : {}),
       })
       localThumbs.push(costume.缩略图)
     }
     if (pose) {
       const poseLabelName = lang === 'en' ? enPoses[poseGroupKey(pose)] || pose.姿势名称 : pose.姿势名称
       const poseLabelAngle = lang === 'en' ? enTerms[pose.角度] || pose.角度 : pose.角度
+      const localImage = localAssetPath(useDepth ? poseDepthImagePath(pose.原图) : pose.原图)
+      const localThumb = localAssetPath(useDepth ? poseDepthThumbPath(pose.缩略图) : pose.缩略图)
       referenceImages.push({
         index: referenceImages.length + 1,
         role: 'pose',
@@ -970,6 +1024,8 @@ async function executeTool(
         label: `${poseLabelName} (${poseLabelAngle}${useDepth ? ' · Depth' : ''})`,
         image_url: resolvePublicUrl(origin, useDepth ? poseDepthImagePath(pose.原图) : pose.原图),
         thumbnail_url: resolvePublicUrl(origin, useDepth ? poseDepthThumbPath(pose.缩略图) : pose.缩略图),
+        ...(localImage ? { local_image_path: localImage } : {}),
+        ...(localThumb ? { local_thumbnail_path: localThumb } : {}),
       })
       localThumbs.push(useDepth ? poseDepthThumbPath(pose.缩略图) : pose.缩略图)
     }
